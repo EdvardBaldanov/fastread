@@ -1,0 +1,653 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IconButton, Modal } from '@config-studio/ui';
+import {
+  ArrowLeft,
+  FastForward,
+  List,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  Rewind,
+  RotateCcw,
+  SkipBack,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  findPreviousSentenceStart,
+  formatRemainingTime,
+  getWordDelayMs,
+  tokenizeText,
+} from '../core/rsvp';
+import {
+  listenVolumeKeys,
+  setKeepScreenOn,
+  setVolumeKeysEnabled,
+} from '../core/nativeBridge';
+import {
+  MAX_WPM,
+  MIN_WPM,
+  type BookItem,
+  type ReaderFont,
+  type ReaderSettings,
+} from '../types';
+
+interface RsvpReaderProps {
+  book: BookItem;
+  settings: ReaderSettings;
+  onChangeSettings: (patch: Partial<ReaderSettings>) => void;
+  onSaveProgress: (bookId: string, index: number) => void;
+  onBack: () => void;
+  onOpenSettings: () => void;
+  isChaptersOpen: boolean;
+  onSetChaptersOpen: (open: boolean) => void;
+}
+
+const FONT_CLASS: Record<ReaderFont, string> = {
+  serif: 'font-reader-serif',
+  sans: 'font-reader-sans',
+  mono: 'font-reader-mono',
+};
+
+const FONT_FAMILY_MEASURE: Record<ReaderFont, string> = {
+  serif: 'Georgia, Cambria, "Times New Roman", Times, serif',
+  sans: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
+  mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+};
+
+let measureCtx: CanvasRenderingContext2D | null = null;
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (measureCtx) return measureCtx;
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  measureCtx = canvas.getContext('2d');
+  return measureCtx;
+}
+
+const WPM_STEP = 25;
+
+export const RsvpReader: React.FC<RsvpReaderProps> = ({
+  book,
+  settings,
+  onChangeSettings,
+  onSaveProgress,
+  onBack,
+  onOpenSettings,
+  isChaptersOpen,
+  onSetChaptersOpen,
+}) => {
+  const tokens = useMemo(() => tokenizeText(book.content), [book.content]);
+  const [index, setIndex] = useState(() =>
+    Math.max(0, Math.min(book.currentIndex, Math.max(0, tokens.length - 1)))
+  );
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [wpmFlash, setWpmFlash] = useState(false);
+  const flashTimerRef = useRef<number | null>(null);
+
+  // Refs for jitter-free high-speed rAF loop
+  const indexRef = useRef(index);
+  const settingsRef = useRef(settings);
+  const nextWordAtRef = useRef(0);
+  const rafIdRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+
+  useEffect(() => {
+    indexRef.current = index;
+  }, [index]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  // Keep screen awake while actively reading
+  useEffect(() => {
+    setKeepScreenOn(isPlaying);
+    return () => {
+      setKeepScreenOn(false);
+    };
+  }, [isPlaying]);
+
+  // Persist progress when paused or leaving reader
+  useEffect(() => {
+    if (!isPlaying) {
+      onSaveProgress(book.id, indexRef.current);
+    }
+  }, [isPlaying, book.id, onSaveProgress]);
+
+  useEffect(() => {
+    return () => {
+      onSaveProgress(book.id, indexRef.current);
+    };
+  }, [book.id, onSaveProgress]);
+
+  // High-precision rAF scheduler
+  useEffect(() => {
+    if (!isPlaying || tokens.length === 0) {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      return;
+    }
+
+    const initialToken = tokens[indexRef.current];
+    nextWordAtRef.current =
+      performance.now() +
+      getWordDelayMs(
+        initialToken,
+        settingsRef.current.wpm,
+        settingsRef.current.punctuationPause
+      );
+
+    const tick = (now: number) => {
+      if (now >= nextWordAtRef.current) {
+        const nextIdx = indexRef.current + 1;
+        if (nextIdx >= tokens.length) {
+          setIsPlaying(false);
+          return;
+        }
+        indexRef.current = nextIdx;
+        setIndex(nextIdx);
+
+        const delay = getWordDelayMs(
+          tokens[nextIdx],
+          settingsRef.current.wpm,
+          settingsRef.current.punctuationPause
+        );
+        // Keep rhythm tight without drift, but avoid catch-up bursts after tab switch
+        nextWordAtRef.current = Math.max(now + delay * 0.5, nextWordAtRef.current + delay);
+      }
+
+      rafIdRef.current = requestAnimationFrame(tick);
+    };
+
+    rafIdRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [isPlaying, tokens]);
+
+  const jumpTo = useCallback(
+    (target: number) => {
+      const clamped = Math.max(0, Math.min(target, Math.max(0, tokens.length - 1)));
+      indexRef.current = clamped;
+      setIndex(clamped);
+      if (!isPlaying) {
+        onSaveProgress(book.id, clamped);
+      }
+    },
+    [tokens.length, isPlaying, book.id, onSaveProgress]
+  );
+
+  const togglePlay = useCallback(() => {
+    if (tokens.length === 0) return;
+    if (!isPlaying && indexRef.current >= tokens.length - 1) {
+      indexRef.current = 0;
+      setIndex(0);
+    }
+    setIsPlaying((prev) => !prev);
+  }, [isPlaying, tokens.length]);
+
+  const adjustWpm = useCallback(
+    (delta: number) => {
+      const next = Math.max(
+        MIN_WPM,
+        Math.min(MAX_WPM, settingsRef.current.wpm + delta)
+      );
+      onChangeSettings({ wpm: next });
+      setWpmFlash(true);
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      flashTimerRef.current = window.setTimeout(() => setWpmFlash(false), 650);
+    },
+    [onChangeSettings]
+  );
+
+  // Android hardware volume keys while reader is mounted
+  useEffect(() => {
+    const enabled = settings.volumeKeysMode !== 'off';
+    setVolumeKeysEnabled(enabled);
+    if (!enabled) return;
+
+    let unsub: (() => void) | null = null;
+    listenVolumeKeys((direction) => {
+      const mode = settingsRef.current.volumeKeysMode;
+      if (mode === 'speed') {
+        adjustWpm(direction === 'up' ? WPM_STEP : -WPM_STEP);
+      } else if (mode === 'pause') {
+        togglePlay();
+      }
+    }).then((fn) => {
+      unsub = fn;
+    });
+
+    return () => {
+      unsub?.();
+      setVolumeKeysEnabled(false);
+    };
+  }, [settings.volumeKeysMode, adjustWpm, togglePlay]);
+
+  // Keyboard shortcuts for desktop/browser testing
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        jumpTo(indexRef.current - 1);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        jumpTo(indexRef.current + 1);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        adjustWpm(WPM_STEP);
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        adjustWpm(-WPM_STEP);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePlay, jumpTo, adjustWpm]);
+
+  // Touch gestures on the central stage: tap = play/pause, horizontal swipe = seek
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start) return;
+
+    const t = e.changedTouches[0];
+    if (!t) return;
+
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    // Horizontal swipe
+    if (absX > 36 && absX > absY * 1.4) {
+      const step = absX > 120 ? 10 : 1;
+      if (dx > 0) {
+        // Swipe right -> rewind
+        jumpTo(indexRef.current - step);
+      } else {
+        // Swipe left -> forward
+        jumpTo(indexRef.current + step);
+      }
+      return;
+    }
+
+    // Tap
+    if (absX < 15 && absY < 15) {
+      togglePlay();
+    }
+  };
+
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const [stageWidth, setStageWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.min(window.innerWidth - 24, 576) : 360
+  );
+
+  useEffect(() => {
+    const el = stageBoxRef.current;
+    if (!el) return;
+    const update = () => {
+      if (el.clientWidth > 0) setStageWidth(el.clientWidth);
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  const currentToken = tokens[index];
+  const wordsLeft = Math.max(0, tokens.length - 1 - index);
+  const progressPct =
+    tokens.length > 1 ? Math.round((index / (tokens.length - 1)) * 100) : 100;
+
+  // Keep font size strictly constant for all normal words; only shrink when
+  // a very long word's left or right half would physically overflow the screen edge.
+  const dynamicFontSize = useMemo(() => {
+    if (!currentToken) return settings.fontSize;
+    const halfAvail = Math.max(100, stageWidth / 2 - 10);
+    const ctx = getMeasureCtx();
+    if (ctx) {
+      ctx.font = `500 ${settings.fontSize}px ${FONT_FAMILY_MEASURE[settings.font]}`;
+      const orpHalf = ctx.measureText(currentToken.orp).width / 2;
+      const leftPx = ctx.measureText(currentToken.left).width + orpHalf;
+      const rightPx = ctx.measureText(currentToken.right).width + orpHalf;
+      const neededHalf = Math.max(leftPx, rightPx);
+      if (neededHalf <= halfAvail) return settings.fontSize;
+      return Math.max(18, Math.floor(settings.fontSize * (halfAvail / neededHalf)));
+    }
+    // Fallback if canvas context unavailable
+    const maxHalf = Math.max(currentToken.left.length, currentToken.right.length);
+    const estHalfPx = (maxHalf + 0.5) * settings.fontSize * 0.58;
+    if (estHalfPx <= halfAvail) return settings.fontSize;
+    return Math.max(18, Math.floor(settings.fontSize * (halfAvail / estHalfPx)));
+  }, [currentToken, settings.fontSize, settings.font, stageWidth]);
+
+  return (
+    <div
+      className="h-full flex flex-col justify-between transition-colors duration-200"
+      style={{
+        backgroundColor: 'var(--reader-bg)',
+        color: 'var(--text-primary)',
+      }}
+    >
+      {/* Top Bar */}
+      <header
+        className={`safe-top px-3 pb-2 flex items-center justify-between gap-2 transition-opacity duration-300 ${
+          isPlaying ? 'opacity-25 hover:opacity-100' : 'opacity-100'
+        }`}
+      >
+        <IconButton
+          icon={<ArrowLeft className="w-5 h-5" />}
+          variant="ghost"
+          size="md"
+          aria-label="Назад в библиотеку"
+          onClick={() => {
+            setIsPlaying(false);
+            onSaveProgress(book.id, indexRef.current);
+            onBack();
+          }}
+        />
+
+        <div className="min-w-0 flex-1 text-center">
+          <div className="text-sm font-medium truncate">{book.title}</div>
+          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+            {progressPct}% · осталось {formatRemainingTime(wordsLeft, settings.wpm)}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <IconButton
+            icon={<List className="w-5 h-5" />}
+            variant="ghost"
+            size="md"
+            aria-label="Оглавление"
+            onClick={() => {
+              setIsPlaying(false);
+              onSetChaptersOpen(true);
+            }}
+          />
+          <IconButton
+            icon={<SlidersHorizontal className="w-5 h-5" />}
+            variant="ghost"
+            size="md"
+            aria-label="Настройки чтения"
+            onClick={() => {
+              setIsPlaying(false);
+              onOpenSettings();
+            }}
+          />
+        </div>
+      </header>
+
+      {/* Center RSVP Stage */}
+      <div
+        className="flex-1 flex flex-col items-center justify-center px-3 cursor-pointer select-none touch-pan-y"
+        onClick={(e) => {
+          // Avoid double trigger on touch devices (handled in onTouchEnd)
+          if (e.detail === 0) return;
+          togglePlay();
+        }}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={(e) => {
+          e.preventDefault();
+          handleTouchEnd(e);
+        }}
+      >
+        <div ref={stageBoxRef} className="w-full max-w-xl relative py-9">
+          {/* Focus guides */}
+          {settings.showGuides && (
+            <>
+              <div
+                className="absolute top-0 left-0 right-0 h-[1px]"
+                style={{ backgroundColor: 'var(--reader-guide)' }}
+              />
+              <div
+                className="absolute top-0 left-1/2 -translate-x-1/2 w-[2px] h-3.5"
+                style={{ backgroundColor: 'var(--reader-guide)' }}
+              />
+              <div
+                className="absolute bottom-0 left-0 right-0 h-[1px]"
+                style={{ backgroundColor: 'var(--reader-guide)' }}
+              />
+              <div
+                className="absolute bottom-0 left-1/2 -translate-x-1/2 w-[2px] h-3.5"
+                style={{ backgroundColor: 'var(--reader-guide)' }}
+              />
+            </>
+          )}
+
+          {/* Fixed-ORP 3-column grid: center column is ALWAYS locked to X = 50% */}
+          {currentToken ? (
+            <div
+              className={`grid w-full items-baseline leading-none ${FONT_CLASS[settings.font]}`}
+              style={{
+                gridTemplateColumns: '1fr auto 1fr',
+                fontSize: `${dynamicFontSize}px`,
+              }}
+            >
+              <span className="text-right whitespace-pre">
+                {currentToken.left}
+              </span>
+              <span
+                className="text-center font-medium"
+                style={{ color: settings.orpColor }}
+              >
+                {currentToken.orp}
+              </span>
+              <span className="text-left whitespace-pre">
+                {currentToken.right}
+              </span>
+            </div>
+          ) : (
+            <div className="text-center text-[var(--text-muted)]">Нет слов</div>
+          )}
+        </div>
+
+        {/* Speed readout below word (highlights briefly when adjusted via volume keys) */}
+        <div
+          className={`mt-6 text-sm italic tracking-wide tabular-nums transition-all duration-150 ${
+            wpmFlash
+              ? 'text-[var(--color-accent)] scale-110 font-semibold'
+              : 'text-[var(--text-muted)]'
+          }`}
+        >
+          {settings.wpm} слов/мин
+        </div>
+
+        {!isPlaying && (
+          <div className="mt-2 text-xs text-[var(--text-muted)] opacity-75">
+            Тап — старт/пауза · Свайп — перемотка
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Controls */}
+      <footer
+        className={`safe-bottom px-4 pt-3 space-y-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]/90 backdrop-blur transition-opacity duration-300 ${
+          isPlaying ? 'opacity-30 hover:opacity-100' : 'opacity-100'
+        }`}
+      >
+        {/* Word progress scrubber */}
+        <div className="space-y-1">
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, tokens.length - 1)}
+            value={index}
+            onChange={(e) => jumpTo(Number(e.target.value))}
+            aria-label="Позиция в тексте"
+            className="rsvp-slider"
+          />
+          <div className="flex justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+            <span>
+              Слово {(index + 1).toLocaleString('ru-RU')} из{' '}
+              {tokens.length.toLocaleString('ru-RU')}
+            </span>
+            <span>{progressPct}%</span>
+          </div>
+        </div>
+
+        {/* Playback controls (large touch targets >= 44px) */}
+        <div className="flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => jumpTo(findPreviousSentenceStart(tokens, indexRef.current))}
+            aria-label="Начало предложения"
+            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
+          >
+            <SkipBack className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jumpTo(indexRef.current - 10)}
+            aria-label="Назад на 10 слов"
+            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
+          >
+            <Rewind className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={isPlaying ? 'Пауза' : 'Старт'}
+            className="w-14 h-14 rounded-full flex items-center justify-center bg-[var(--color-accent)] text-[#0b1215] shadow-md active:scale-95 transition"
+          >
+            {isPlaying ? (
+              <Pause className="w-6 h-6 fill-current" />
+            ) : (
+              <Play className="w-6 h-6 fill-current translate-x-0.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jumpTo(indexRef.current + 10)}
+            aria-label="Вперёд на 10 слов"
+            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
+          >
+            <FastForward className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              jumpTo(0);
+            }}
+            aria-label="Сначала"
+            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
+          >
+            <RotateCcw className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Speed slider 100 - 1200 WPM */}
+        <div className="flex items-center gap-2.5 pt-0.5">
+          <button
+            type="button"
+            onClick={() => adjustWpm(-WPM_STEP)}
+            aria-label="Медленнее"
+            className="w-10 h-10 rounded-lg border border-[var(--color-border)] flex items-center justify-center text-[var(--text-secondary)] active:scale-95 shrink-0"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+
+          <input
+            type="range"
+            min={MIN_WPM}
+            max={MAX_WPM}
+            step={WPM_STEP}
+            value={settings.wpm}
+            onChange={(e) => onChangeSettings({ wpm: Number(e.target.value) })}
+            aria-label="Скорость чтения"
+            className="rsvp-slider"
+          />
+
+          <button
+            type="button"
+            onClick={() => adjustWpm(WPM_STEP)}
+            aria-label="Быстрее"
+            className="w-10 h-10 rounded-lg border border-[var(--color-border)] flex items-center justify-center text-[var(--text-secondary)] active:scale-95 shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+        </div>
+      </footer>
+
+      <Modal
+        isOpen={isChaptersOpen}
+        onClose={() => onSetChaptersOpen(false)}
+        size="md"
+        height="fixed"
+      >
+        <Modal.Header
+          title="Оглавление"
+          subtitle={
+            book.chapters && book.chapters.length > 0
+              ? `${book.chapters.length} глав`
+              : 'Быстрая навигация'
+          }
+          icon={<List className="w-4 h-4" />}
+          onClose={() => onSetChaptersOpen(false)}
+        />
+        <Modal.Body className="p-2 space-y-1">
+          {book.chapters && book.chapters.length > 0 ? (
+            book.chapters.map((ch, idx) => {
+              const nextWordIndex = book.chapters![idx + 1]?.wordIndex ?? tokens.length;
+              const isCurrent = index >= ch.wordIndex && index < nextWordIndex;
+              const chPct =
+                tokens.length > 1
+                  ? Math.round((ch.wordIndex / (tokens.length - 1)) * 100)
+                  : 0;
+              return (
+                <button
+                  key={`${ch.wordIndex}-${idx}`}
+                  type="button"
+                  onClick={() => {
+                    jumpTo(ch.wordIndex);
+                    onSetChaptersOpen(false);
+                  }}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between gap-3 transition ${
+                    isCurrent
+                      ? 'bg-[var(--color-accent)]/15 text-[var(--color-accent)] font-medium'
+                      : 'hover:bg-[var(--color-surface-hover)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className="text-sm line-clamp-2">{ch.title}</span>
+                  <span className="text-xs text-[var(--text-muted)] tabular-nums shrink-0">
+                    {chPct}%
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <div className="p-3 text-sm text-[var(--text-muted)] text-center">
+              В этой книге главы не размечены. Если книга добавлена в старой версии — удалите её и откройте заново.
+            </div>
+          )}
+        </Modal.Body>
+      </Modal>
+    </div>
+  );
+};

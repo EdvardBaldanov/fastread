@@ -1,0 +1,147 @@
+@import "@config-studio/ui/tokens.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+html.theme-dark {
+  --color-base: #161b22;
+  --color-surface: #21262d;
+  --color-surface-hover: #30363d;
+  --color-border: #30363d;
+  --color-accent: #00d2b4;
+  --color-accent-hover: #00b89e;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --reader-bg: #11161d;
+  --reader-guide: rgba(148, 163, 184, 0.28);
+  color-scheme: dark;
+}
+
+html.theme-light {
+  --color-base: #f8fafc;
+  --color-surface: #ffffff;
+  --color-surface-hover: #f1f5f9;
+  --color-border: #e2e8f0;
+  --color-accent: #0d9488;
+  --color-accent-hover: #0f766e;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --reader-bg: #ffffff;
+  --reader-guide: rgba(15, 23, 42, 0.16);
+  color-scheme: light;
+}
+
+html.theme-sepia {
+  --color-base: #efe6d1;
+  --color-surface: #f7f0df;
+  --color-surface-hover: #e7dbc0;
+  --color-border: #d5c5a1;
+  --color-accent: #b45309;
+  --color-accent-hover: #92400e;
+  --text-primary: #3b2f1e;
+  --text-secondary: #5c4b34;
+  --text-muted: #86745a;
+  --reader-bg: #f4ecd8;
+  --reader-guide: rgba(92, 75, 52, 0.22);
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--color-base);
+  color: var(--text-primary);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Fix @config-studio/ui dark-default gray text classes on Light & Sepia themes */
+html.theme-light .text-gray-100,
+html.theme-light .text-gray-200,
+html.theme-light .text-slate-100,
+html.theme-light .text-slate-200,
+html.theme-sepia .text-gray-100,
+html.theme-sepia .text-gray-200,
+html.theme-sepia .text-slate-100,
+html.theme-sepia .text-slate-200 {
+  color: var(--text-primary) !important;
+}
+
+html.theme-light .text-gray-300,
+html.theme-light .text-slate-300,
+html.theme-sepia .text-gray-300,
+html.theme-sepia .text-slate-300 {
+  color: var(--text-secondary) !important;
+}
+
+/* Fix @config-studio/ui ToastContainer overflowing left edge on mobile viewports */
+div[aria-live="polite"].fixed.bottom-4.right-4 {
+  left: 12px !important;
+  right: 12px !important;
+  width: auto !important;
+  max-width: 420px !important;
+  margin-left: auto;
+  margin-right: auto;
+  bottom: max(env(safe-area-inset-bottom), 14px) !important;
+}
+
+/* Fix @config-studio/ui dark Toast card background on Light & Sepia themes */
+html.theme-light div[aria-live="polite"] > div,
+html.theme-sepia div[aria-live="polite"] > div {
+  background-color: var(--color-surface) !important;
+  border-color: var(--color-border) !important;
+  color: var(--text-primary) !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14) !important;
+}
+
+html.theme-light div[aria-live="polite"] > div button,
+html.theme-sepia div[aria-live="polite"] > div button {
+  color: var(--text-muted) !important;
+}
+
+.safe-top {
+  padding-top: max(env(safe-area-inset-top), 12px);
+}
+
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 14px);
+}
+
+/* Mobile-friendly range slider */
+input[type="range"].rsvp-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--color-border);
+  outline: none;
+}
+
+input[type="range"].rsvp-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  border: 2px solid var(--color-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+input[type="range"].rsvp-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  border: 2px solid var(--color-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}

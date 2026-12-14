@@ -1,0 +1,650 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmModal,
+  EmptyState,
+  IconButton,
+  PillTabs,
+  ProgressBar,
+  SearchInput,
+  useToast,
+} from '@config-studio/ui';
+import {
+  BookOpen,
+  FileText,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import {
+  extractNativeBookMeta,
+  getSavedFolder,
+  isNativeAndroid,
+  pickBookFolder,
+  scanSavedFolder,
+} from '../core/nativeBridge';
+import { loadAllFolderMeta, saveFolderMeta } from '../core/storage';
+import type {
+  BookItem,
+  BookSourceType,
+  FolderBookEntry,
+  FolderBookMeta,
+} from '../types';
+
+export type LibraryTab = 'library' | 'folder';
+
+interface LibraryViewProps {
+  books: BookItem[];
+  activeTab: LibraryTab;
+  onChangeTab: (tab: LibraryTab) => void;
+  onOpenBook: (book: BookItem) => void;
+  onImportFolderFile: (entry: FolderBookEntry) => Promise<void>;
+  onDeleteBook: (id: string) => Promise<void>;
+  onOpenAdd: () => void;
+  onOpenSettings: () => void;
+  backInterceptorRef: React.MutableRefObject<(() => boolean) | null>;
+}
+
+const SOURCE_LABEL: Record<BookSourceType, string> = {
+  text: 'ТЕКСТ',
+  txt: 'TXT',
+  fb2: 'FB2',
+  epub: 'EPUB',
+  mobi: 'MOBI',
+  docx: 'DOCX',
+};
+
+const COVER_GRADIENTS = [
+  'from-teal-600/80 to-emerald-900/90',
+  'from-indigo-600/80 to-slate-900/90',
+  'from-amber-600/80 to-stone-900/90',
+  'from-rose-600/80 to-zinc-900/90',
+  'from-sky-600/80 to-slate-900/90',
+  'from-violet-600/80 to-neutral-900/90',
+];
+
+function pickGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return COVER_GRADIENTS[Math.abs(hash) % COVER_GRADIENTS.length];
+}
+
+const BookCoverThumb: React.FC<{
+  coverDataUrl?: string;
+  title: string;
+  badge: string;
+}> = ({ coverDataUrl, title, badge }) => {
+  if (coverDataUrl) {
+    return (
+      <div className="w-12 h-[68px] rounded-lg overflow-hidden shrink-0 border border-[var(--color-border)] bg-[var(--color-base)] shadow-sm">
+        <img
+          src={coverDataUrl}
+          alt={title}
+          loading="lazy"
+          className="w-full h-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`w-12 h-[68px] rounded-lg shrink-0 border border-white/10 bg-gradient-to-br ${pickGradient(
+        title
+      )} flex flex-col items-center justify-between p-1.5 text-white/90 shadow-sm`}
+    >
+      <BookOpen className="w-4 h-4 opacity-80 mt-1" />
+      <span className="text-[9px] font-bold tracking-wider uppercase opacity-90 truncate max-w-full">
+        {badge}
+      </span>
+    </div>
+  );
+};
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+function getExtBadge(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.fb2.zip')) return 'FB2';
+  const dot = lower.lastIndexOf('.');
+  return dot >= 0 ? lower.slice(dot + 1).toUpperCase() : 'FILE';
+}
+
+function cleanDisplayFilename(filename: string): string {
+  return filename
+    .replace(/\.fb2\.zip$/i, '')
+    .replace(/\.(txt|fb2|fbz|epub|mobi|azw|azw3|kf8|docx|zip)$/i, '')
+    .replace(/_/g, ' ')
+    .trim();
+}
+
+function makeMetaCacheKey(file: FolderBookEntry): string {
+  return `${file.uri}::${file.lastModified}::${file.size}`;
+}
+
+export const LibraryView: React.FC<LibraryViewProps> = ({
+  books,
+  activeTab,
+  onChangeTab,
+  onOpenBook,
+  onImportFolderFile,
+  onDeleteBook,
+  onOpenAdd,
+  onOpenSettings,
+  backInterceptorRef,
+}) => {
+  const toast = useToast();
+  const showFolderTab = isNativeAndroid();
+
+  const [query, setQuery] = useState('');
+  const [bookToDelete, setBookToDelete] = useState<BookItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Intercept Android Back gesture to close the delete confirmation modal
+  useEffect(() => {
+    backInterceptorRef.current = () => {
+      if (bookToDelete) {
+        setBookToDelete(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      backInterceptorRef.current = null;
+    };
+  }, [bookToDelete, backInterceptorRef]);
+
+  // SAF Folder state
+  const [folderUri, setFolderUri] = useState<string | null>(null);
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [folderFiles, setFolderFiles] = useState<FolderBookEntry[]>([]);
+  const [folderMeta, setFolderMeta] = useState<Record<string, FolderBookMeta>>({});
+  const [scanning, setScanning] = useState(false);
+  const [openingUri, setOpeningUri] = useState<string | null>(null);
+  const metaAbortRef = useRef(0);
+
+  // Hydrate cached folder metadata from IndexedDB
+  useEffect(() => {
+    if (!showFolderTab) return;
+    loadAllFolderMeta()
+      .then(setFolderMeta)
+      .catch(() => {
+        // Ignore cache read failures
+      });
+  }, [showFolderTab]);
+
+  // Background progressive extraction of book titles, authors & covers for SAF folder files
+  useEffect(() => {
+    if (!showFolderTab || folderFiles.length === 0) return;
+
+    const runId = ++metaAbortRef.current;
+    const toFetch = folderFiles.filter((file) => {
+      const lower = file.name.toLowerCase();
+      if (
+        !lower.endsWith('.epub') &&
+        !lower.endsWith('.fb2') &&
+        !lower.endsWith('.fb2.zip') &&
+        !lower.endsWith('.fbz')
+      ) {
+        return false;
+      }
+      return !folderMeta[makeMetaCacheKey(file)];
+    });
+
+    if (toFetch.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const batchSize = 3;
+      for (let i = 0; i < toFetch.length; i += batchSize) {
+        if (cancelled || metaAbortRef.current !== runId) break;
+        const batch = toFetch.slice(i, i + batchSize);
+        const results = await Promise.all(
+          batch.map(async (file) => {
+            const cacheKey = makeMetaCacheKey(file);
+            const raw = await extractNativeBookMeta(file.uri, file.name);
+            const entry: FolderBookMeta = {
+              cacheKey,
+              title: raw.title || undefined,
+              author: raw.author || undefined,
+              coverDataUrl: raw.coverDataUrl || undefined,
+            };
+            saveFolderMeta(entry).catch(() => {});
+            return entry;
+          })
+        );
+
+        if (cancelled || metaAbortRef.current !== runId) break;
+        setFolderMeta((prev) => {
+          const next = { ...prev };
+          for (const item of results) {
+            next[item.cacheKey] = item;
+          }
+          return next;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showFolderTab, folderFiles]);
+
+  const loadFolderContents = useCallback(
+    async (uri: string) => {
+      setScanning(true);
+      try {
+        const files = await scanSavedFolder(uri);
+        setFolderFiles(files);
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Не удалось просканировать папку'
+        );
+      } finally {
+        setScanning(false);
+      }
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    if (!showFolderTab) return;
+    getSavedFolder()
+      .then((saved) => {
+        if (saved.uri) {
+          setFolderUri(saved.uri);
+          setFolderName(saved.name);
+          loadFolderContents(saved.uri);
+        }
+      })
+      .catch(() => {
+        // Ignore initial SAF check errors
+      });
+  }, [showFolderTab, loadFolderContents]);
+
+  const handlePickFolder = async () => {
+    try {
+      const picked = await pickBookFolder();
+      setFolderUri(picked.uri);
+      setFolderName(picked.name);
+      await loadFolderContents(picked.uri);
+      toast.success(`Папка подключена: ${picked.name}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('отменён')) {
+        toast.error(msg || 'Не удалось выбрать папку');
+      }
+    }
+  };
+
+  const handleOpenFolderFile = async (entry: FolderBookEntry) => {
+    if (openingUri) return;
+    setOpeningUri(entry.uri);
+    try {
+      await onImportFolderFile(entry);
+    } finally {
+      setOpeningUri(null);
+    }
+  };
+
+  const filteredBooks = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return books;
+    return books.filter(
+      (b) =>
+        b.title.toLowerCase().includes(q) ||
+        (b.author && b.author.toLowerCase().includes(q)) ||
+        (b.fileName && b.fileName.toLowerCase().includes(q))
+    );
+  }, [books, query]);
+
+  const filteredFolderFiles = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return folderFiles;
+    return folderFiles.filter((f) => {
+      const meta = folderMeta[makeMetaCacheKey(f)];
+      return (
+        f.name.toLowerCase().includes(q) ||
+        f.relativePath.toLowerCase().includes(q) ||
+        (meta?.title && meta.title.toLowerCase().includes(q)) ||
+        (meta?.author && meta.author.toLowerCase().includes(q))
+      );
+    });
+  }, [folderFiles, folderMeta, query]);
+
+  const handleConfirmDelete = async () => {
+    if (!bookToDelete) return;
+    setDeleting(true);
+    try {
+      await onDeleteBook(bookToDelete.id);
+    } finally {
+      setDeleting(false);
+      setBookToDelete(null);
+    }
+  };
+
+  return (
+    <div className="h-full flex flex-col bg-[var(--color-base)] text-[var(--text-primary)]">
+      {/* Header */}
+      <header className="safe-top px-4 pb-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] space-y-3 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[var(--color-accent)]/15 text-[var(--color-accent)] flex items-center justify-center shrink-0">
+              <Zap className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1
+                className="text-base font-semibold leading-tight truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                FastRead{' '}
+                <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                  v1.6
+                </span>
+              </h1>
+              <p className="text-xs text-[var(--text-muted)] leading-tight">
+                RSVP-скорочтение
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <IconButton
+              icon={<SlidersHorizontal className="w-5 h-5" />}
+              variant="ghost"
+              size="md"
+              aria-label="Настройки"
+              onClick={onOpenSettings}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={onOpenAdd}
+            >
+              Добавить
+            </Button>
+          </div>
+        </div>
+
+        {showFolderTab && (
+          <PillTabs
+            variant="segmented"
+            size="sm"
+            activeId={activeTab}
+            onChange={(id) => {
+              onChangeTab(id as LibraryTab);
+              setQuery('');
+            }}
+            items={[
+              {
+                id: 'library',
+                label: 'Библиотека',
+                icon: <BookOpen className="w-3.5 h-3.5" />,
+                badge: books.length > 0 ? books.length : undefined,
+              },
+              {
+                id: 'folder',
+                label: 'Папка',
+                icon: <FolderOpen className="w-3.5 h-3.5" />,
+                badge: folderFiles.length > 0 ? folderFiles.length : undefined,
+              },
+            ]}
+          />
+        )}
+
+        {((activeTab === 'library' && books.length > 0) ||
+          (activeTab === 'folder' && Boolean(folderUri) && folderFiles.length > 0)) && (
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            onClear={() => setQuery('')}
+            placeholder="Поиск по названию, автору или файлу..."
+          />
+        )}
+      </header>
+
+      {/* Content */}
+      <main className="flex-1 overflow-y-auto px-4 py-4 space-y-3 safe-bottom">
+        {activeTab === 'library' ? (
+          <>
+            {books.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="w-10 h-10" />}
+                title="Библиотека пуста"
+                description="Вставьте текст из буфера, подключите папку с книгами или загрузите файл EPUB, FB2, MOBI, DOCX, TXT."
+                action={
+                  <Button
+                    variant="primary"
+                    icon={<Plus className="w-4 h-4" />}
+                    onClick={onOpenAdd}
+                  >
+                    Добавить текст или книгу
+                  </Button>
+                }
+                className="mt-10"
+              />
+            ) : filteredBooks.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="w-8 h-8" />}
+                title="Ничего не найдено"
+                description="Попробуйте изменить поисковый запрос."
+                className="mt-8"
+              />
+            ) : (
+              <div className="space-y-3">
+                {filteredBooks.map((book) => {
+                  const pct =
+                    book.wordCount > 1
+                      ? Math.round((book.currentIndex / (book.wordCount - 1)) * 100)
+                      : 100;
+
+                  return (
+                    <Card
+                      key={book.id}
+                      interactive
+                      onClick={() => onOpenBook(book)}
+                      className="active:scale-[0.99] transition-transform"
+                    >
+                      <Card.Body className="p-3 flex items-stretch gap-3">
+                        <BookCoverThumb
+                          coverDataUrl={book.coverDataUrl}
+                          title={book.title}
+                          badge={SOURCE_LABEL[book.sourceType]}
+                        />
+
+                        <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <div className="min-w-0 flex-1">
+                              <h2 className="text-sm font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
+                                {book.title}
+                              </h2>
+                              <div className="flex items-center gap-1.5 mt-0.5 text-xs text-[var(--text-muted)]">
+                                {book.author && (
+                                  <span className="truncate">{book.author}</span>
+                                )}
+                                {book.author && <span>·</span>}
+                                <span className="tabular-nums shrink-0">
+                                  {book.wordCount.toLocaleString('ru-RU')} сл.
+                                </span>
+                              </div>
+                            </div>
+
+                            <IconButton
+                              icon={<Trash2 className="w-4 h-4" />}
+                              variant="ghost"
+                              size="sm"
+                              aria-label="Удалить"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setBookToDelete(book);
+                              }}
+                            />
+                          </div>
+
+                          <ProgressBar
+                            value={pct}
+                            max={100}
+                            size="xs"
+                            variant="accent"
+                            showValue
+                            valueLabel={`${pct}%`}
+                          />
+                        </div>
+                      </Card.Body>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : !folderUri ? (
+          <EmptyState
+            icon={<FolderOpen className="w-10 h-10" />}
+            title="Подключите папку с книгами"
+            description="Выберите папку (например, Download или Books) один раз — FastRead сам найдёт все FB2, EPUB, MOBI, DOCX и TXT внутри."
+            action={
+              <Button
+                variant="primary"
+                icon={<FolderOpen className="w-4 h-4" />}
+                onClick={handlePickFolder}
+              >
+                Выбрать папку
+              </Button>
+            }
+            className="mt-8"
+          />
+        ) : (
+          <div className="space-y-3">
+            {/* Folder bar */}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
+              <div className="min-w-0 flex items-center gap-2">
+                <FolderOpen className="w-4 h-4 text-[var(--color-accent)] shrink-0" />
+                <span className="text-xs font-medium truncate">
+                  {folderName || 'Папка книг'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <IconButton
+                  icon={
+                    <RefreshCw
+                      className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`}
+                    />
+                  }
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Обновить список"
+                  onClick={() => loadFolderContents(folderUri)}
+                />
+                <Button variant="ghost" size="xs" onClick={handlePickFolder}>
+                  Сменить
+                </Button>
+              </div>
+            </div>
+
+            {scanning && folderFiles.length === 0 ? (
+              <EmptyState
+                loading
+                loadingText="Сканируем папку..."
+                className="mt-8"
+              />
+            ) : filteredFolderFiles.length === 0 ? (
+              <EmptyState
+                icon={<FileText className="w-8 h-8" />}
+                title="Книги не найдены"
+                description="В выбранной папке нет файлов .fb2, .fb2.zip, .epub, .mobi, .azw3, .docx или .txt."
+                className="mt-8"
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {filteredFolderFiles.map((file) => {
+                  const isBusy = openingUri === file.uri;
+                  const meta = folderMeta[makeMetaCacheKey(file)];
+                  const displayTitle = meta?.title || cleanDisplayFilename(file.name);
+                  const badge = getExtBadge(file.name);
+
+                  return (
+                    <Card
+                      key={file.uri}
+                      interactive
+                      onClick={() => handleOpenFolderFile(file)}
+                      className={`active:scale-[0.99] transition-transform ${
+                        isBusy ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <Card.Body className="p-3 flex items-center gap-3">
+                        <BookCoverThumb
+                          coverDataUrl={meta?.coverDataUrl}
+                          title={displayTitle}
+                          badge={badge}
+                        />
+
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
+                            {displayTitle}
+                          </div>
+                          {meta?.author && (
+                            <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                              {meta.author}
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2 mt-1">
+                            <Badge variant="neutral" size="xs">
+                              {badge}
+                            </Badge>
+                            {file.size > 0 && (
+                              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                {formatFileSize(file.size)}
+                              </span>
+                            )}
+                            {file.relativePath && (
+                              <span className="text-[11px] text-[var(--text-muted)] truncate">
+                                · {file.relativePath}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {isBusy && (
+                          <RefreshCw className="w-4 h-4 animate-spin text-[var(--color-accent)] shrink-0" />
+                        )}
+                      </Card.Body>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      <ConfirmModal
+        isOpen={Boolean(bookToDelete)}
+        onClose={() => setBookToDelete(null)}
+        onConfirm={handleConfirmDelete}
+        loading={deleting}
+        variant="danger"
+        title="Удалить из библиотеки?"
+        message={
+          bookToDelete
+            ? `«${bookToDelete.title}» и сохранённый прогресс чтения будут удалены.`
+            : ''
+        }
+        confirmText="Удалить"
+        cancelText="Отмена"
+      />
+    </div>
+  );
+};
