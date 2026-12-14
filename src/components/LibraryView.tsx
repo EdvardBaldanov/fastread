@@ -351,7 +351,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               >
                 FastRead{' '}
                 <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                  v1.6
+                  v1.7
                 </span>
               </h1>
               <p className="text-xs text-[var(--text-muted)] leading-tight">
@@ -471,11 +471,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               <h2 className="text-sm font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
                                 {book.title}
                               </h2>
-                              <div className="flex items-center gap-1.5 mt-0.5 text-xs text-[var(--text-muted)]">
-                                {book.author && (
-                                  <span className="truncate">{book.author}</span>
-                                )}
-                                {book.author && <span>·</span>}
+                              {book.author && (
+                                <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                                  {book.author}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-2 mt-1 text-xs text-[var(--text-muted)]">
+                                <Badge variant="neutral" size="xs">
+                                  {SOURCE_LABEL[book.sourceType]}
+                                </Badge>
                                 <span className="tabular-nums shrink-0">
                                   {book.wordCount.toLocaleString('ru-RU')} сл.
                                 </span>

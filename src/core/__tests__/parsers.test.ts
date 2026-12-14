@@ -196,4 +196,68 @@ describe('Book parsers', () => {
     expect(parsed.content).toContain('Первый абзац в div');
     expect(parsed.content).toContain('Второй абзац с курсивом внутри.');
   });
+
+  it('extracts chapters from FB2EPUB (.title1 divs and toc.ncx) without h1-h3 tags', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0"?>
+      <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+        <rootfiles>
+          <rootfile full-path="OPS/content.opf" media-type="application/oebps-package+xml"/>
+        </rootfiles>
+      </container>`
+    );
+    zip.file(
+      'OPS/content.opf',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <dc:title>Око василиска</dc:title>
+          <dc:creator>Маркус Кас</dc:creator>
+        </metadata>
+        <manifest>
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          <item id="ch1" href="ch1-1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ch2" href="ch1-2.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine toc="ncx">
+          <itemref idref="ch1"/>
+          <itemref idref="ch2"/>
+        </spine>
+      </package>`
+    );
+    zip.file(
+      'OPS/toc.ncx',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+        <navMap>
+          <navPoint id="id1" playOrder="1"><navLabel><text>Глава 1</text></navLabel><content src="ch1-1.xhtml#id1"/></navPoint>
+          <navPoint id="id2" playOrder="2"><navLabel><text>Глава 2</text></navLabel><content src="ch1-2.xhtml#id2"/></navPoint>
+        </navMap>
+      </ncx>`
+    );
+    zip.file(
+      'OPS/ch1-1.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><title/></head><body>
+        <span id="id1"><div class="title1"><p class="p">Глава 1</p></div>
+        <p class="p1">${'Текст первой главы для проверки оглавления. '.repeat(25)}</p></span>
+      </body></html>`
+    );
+    zip.file(
+      'OPS/ch1-2.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><title/></head><body>
+        <span id="id2"><div class="title1"><p class="p">Глава 2</p></div>
+        <p class="p1">${'Текст второй главы для проверки оглавления. '.repeat(25)}</p></span>
+      </body></html>`
+    );
+
+    const buffer = await zip.generateAsync({ type: 'arraybuffer' });
+    const parsed = await parseBookFile(makeTestFile(buffer, 'fb2epub.epub'));
+    expect(parsed.chapters).toBeDefined();
+    expect(parsed.chapters?.length).toBe(2);
+    expect(parsed.chapters?.[0].title).toBe('Глава 1');
+    expect(parsed.chapters?.[1].title).toBe('Глава 2');
+    expect(parsed.chapters?.[1].wordIndex).toBeGreaterThan(0);
+  });
 });

@@ -12,9 +12,15 @@ declare module 'foliate-js/epub.js' {
       | { name?: string | Record<string, string> }
       | Array<string | { name?: string | Record<string, string> }>;
   }
+  export interface FoliateTocItem {
+    label?: string;
+    href?: string;
+    subitems?: FoliateTocItem[];
+  }
   export interface FoliateBook {
     metadata?: FoliateMetadata;
     sections?: FoliateSection[];
+    toc?: FoliateTocItem[];
     destroy?: () => void;
   }
   export class EPUB {

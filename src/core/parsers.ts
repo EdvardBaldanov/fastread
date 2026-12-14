@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { FoliateBook, FoliateMetadata } from 'foliate-js/epub.js';
+import type { FoliateBook, FoliateMetadata, FoliateTocItem } from 'foliate-js/epub.js';
 import type { BookChapter, BookSourceType, ParsedBook } from '../types';
 import { tokenizeText } from './rsvp';
 
@@ -201,12 +201,59 @@ function extractTextFromDocument(doc: Document): string[] {
 }
 
 function extractChapterHeading(doc: Document): string | null {
-  const heading = doc.querySelector('h1, h2, h3');
+  const heading = doc.querySelector(
+    'h1, h2, h3, .title1, .title2, .title, .chapter-title, .heading'
+  );
   const hText = heading?.textContent?.replace(/\s+/g, ' ').trim();
   if (hText && hText.length <= 120) return hText;
 
   const titleText = doc.querySelector('title')?.textContent?.replace(/\s+/g, ' ').trim();
   if (titleText && titleText.length <= 120) return titleText;
+  return null;
+}
+
+function normalizeHrefKey(href: string): string {
+  const noAnchor = href.split('#')[0].split('?')[0].replace(/^\.?\//, '');
+  try {
+    return decodeURIComponent(noAnchor).toLowerCase();
+  } catch {
+    return noAnchor.toLowerCase();
+  }
+}
+
+function buildTocLabelMap(items?: FoliateTocItem[]): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!items || items.length === 0) return map;
+
+  const visit = (list: FoliateTocItem[]) => {
+    for (const item of list) {
+      const label = item.label?.replace(/\s+/g, ' ').trim();
+      if (label && item.href) {
+        const full = normalizeHrefKey(item.href);
+        if (full && !map.has(full)) {
+          map.set(full, label);
+        }
+        const base = full.includes('/') ? full.slice(full.lastIndexOf('/') + 1) : full;
+        if (base && !map.has(base)) {
+          map.set(base, label);
+        }
+      }
+      if (item.subitems && item.subitems.length > 0) {
+        visit(item.subitems);
+      }
+    }
+  };
+
+  visit(items);
+  return map;
+}
+
+function lookupTocLabel(map: Map<string, string>, sectionId: string): string | null {
+  if (!sectionId || map.size === 0) return null;
+  const full = normalizeHrefKey(sectionId);
+  if (map.has(full)) return map.get(full)!;
+  const base = full.includes('/') ? full.slice(full.lastIndexOf('/') + 1) : full;
+  if (map.has(base)) return map.get(base)!;
   return null;
 }
 
@@ -235,8 +282,14 @@ function isLikelyTocSection(sectionId: string, doc: Document): boolean {
 }
 
 function extractTextFromHtml(html: string): { paragraphs: string[]; heading: string | null; isToc: boolean } {
+  // Expand XHTML self-closing raw-text tags (e.g. <title/>) which otherwise
+  // swallow the entire document body when parsed with the HTML5 text/html parser.
+  const htmlSafe = html.replace(
+    /<(title|script|style|textarea|iframe|noembed|noframes|xmp)(\b[^>]*?)\s*\/>/gi,
+    '<$1$2></$1>'
+  );
   const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
+  const doc = parser.parseFromString(htmlSafe, 'text/html');
   return {
     paragraphs: extractTextFromDocument(doc),
     heading: extractChapterHeading(doc),
@@ -253,6 +306,7 @@ async function extractFoliateBook(
   try {
     const { title, author } = extractFoliateMeta(book.metadata, fallbackTitle);
     const sections = book.sections ?? [];
+    const tocMap = buildTocLabelMap(book.toc);
     const paragraphs: string[] = [];
     const chapters: BookChapter[] = [];
     let wordOffset = 0;
@@ -320,8 +374,9 @@ async function extractFoliateBook(
       }
 
       if (sectionParagraphs.length > 0) {
-        if (heading) {
-          chapters.push({ title: heading, wordIndex: wordOffset });
+        const chapterTitle = lookupTocLabel(tocMap, sectionIdStr) ?? heading;
+        if (chapterTitle) {
+          chapters.push({ title: chapterTitle, wordIndex: wordOffset });
         }
         const sectionText = sectionParagraphs.join('\n\n');
         wordOffset += tokenizeText(sectionText).length;
