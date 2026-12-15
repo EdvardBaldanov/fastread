@@ -4,6 +4,9 @@ import {
   type FolderBookMeta,
   type ParsedBook,
   type ReaderSettings,
+  type SortDirection,
+  type SortField,
+  type WebDavServer,
 } from '../types';
 import { tokenizeText } from './rsvp';
 
@@ -13,6 +16,8 @@ const STORE_BOOKS = 'books';
 const STORE_FOLDER_META = 'folder_meta';
 const SETTINGS_KEY = 'fastread_settings_v1';
 const SEEDED_KEY = 'fastread_seeded_v1';
+const WEBDAV_SERVERS_KEY = 'fastread_webdav_servers_v1';
+const SORT_PREFS_KEY = 'fastread_sort_prefs_v1';
 
 const DEMO_BOOK_CONTENT = `Добро пожаловать в FastRead — приложение для скорочтения методом RSVP.
 
@@ -177,4 +182,53 @@ export async function seedDemoBookIfNeeded(): Promise<BookItem[]> {
     content: DEMO_BOOK_CONTENT,
   });
   return [demo];
+}
+
+export function loadWebDavServers(): WebDavServer[] {
+  try {
+    const raw = localStorage.getItem(WEBDAV_SERVERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveWebDavServers(servers: WebDavServer[]): void {
+  try {
+    localStorage.setItem(WEBDAV_SERVERS_KEY, JSON.stringify(servers));
+  } catch {
+    // Ignore
+  }
+}
+
+export interface SortPrefs {
+  field: SortField;
+  direction: SortDirection;
+}
+
+export function loadSortPrefs(): SortPrefs {
+  try {
+    const raw = localStorage.getItem(SORT_PREFS_KEY);
+    if (!raw) return { field: 'recent', direction: 'desc' };
+    const parsed = JSON.parse(raw);
+    if (
+      (parsed.field === 'recent' || parsed.field === 'title' || parsed.field === 'author') &&
+      (parsed.direction === 'asc' || parsed.direction === 'desc')
+    ) {
+      return parsed;
+    }
+    return { field: 'recent', direction: 'desc' };
+  } catch {
+    return { field: 'recent', direction: 'desc' };
+  }
+}
+
+export function saveSortPrefs(prefs: SortPrefs): void {
+  try {
+    localStorage.setItem(SORT_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore
+  }
 }

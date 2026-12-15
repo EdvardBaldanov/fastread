@@ -6,6 +6,7 @@ import { RsvpReader } from './components/RsvpReader';
 import { SettingsModal } from './components/SettingsModal';
 import {
   base64ToArrayBuffer,
+  downloadWebDavFile,
   getPendingImport,
   listenBackPressed,
   listenIncomingImports,
@@ -31,6 +32,8 @@ import type {
   ParsedBook,
   ReaderSettings,
   ReaderTheme,
+  WebDavEntry,
+  WebDavServer,
 } from './types';
 
 const THEME_META_COLOR: Record<ReaderTheme, string> = {
@@ -222,6 +225,26 @@ export const App: React.FC = () => {
     [handleAddBook, toast]
   );
 
+  const handleImportWebDavFile = useCallback(
+    async (server: WebDavServer, entry: WebDavEntry) => {
+      try {
+        const { name, buffer } = await downloadWebDavFile({
+          url: entry.url,
+          username: server.username,
+          password: server.password,
+          allowSelfSigned: server.allowSelfSigned,
+        });
+        const parsed = await parseBookBuffer(buffer, entry.name || name);
+        await handleAddBook(parsed);
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Не удалось скачать книгу'
+        );
+      }
+    },
+    [handleAddBook, toast]
+  );
+
   const handleDeleteBook = useCallback(
     async (id: string) => {
       await deleteBook(id);
@@ -273,6 +296,7 @@ export const App: React.FC = () => {
           onChangeTab={setLibraryTab}
           onOpenBook={(b) => setActiveBookId(b.id)}
           onImportFolderFile={handleImportFolderFile}
+          onImportWebDavFile={handleImportWebDavFile}
           onDeleteBook={handleDeleteBook}
           onOpenAdd={() => setIsAddOpen(true)}
           onOpenSettings={() => setIsSettingsOpen(true)}

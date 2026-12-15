@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { FolderBookEntry } from '../types';
+import type { FolderBookEntry, WebDavEntry } from '../types';
 
 export type IncomingImportPayload =
   | { kind: 'file'; name: string; base64: string }
@@ -23,6 +23,19 @@ interface FastReadNativePlugin {
   setVolumeKeysEnabled(options: { enabled: boolean }): Promise<void>;
   setStatusBarStyle(options: { lightBackground: boolean }): Promise<void>;
   setStatusBarHidden(options: { hidden: boolean }): Promise<void>;
+  setScreenBrightness(options: { brightness: number }): Promise<void>;
+  webdavList(options: {
+    url: string;
+    username: string;
+    password: string;
+    allowSelfSigned?: boolean;
+  }): Promise<{ items: WebDavEntry[] }>;
+  webdavDownload(options: {
+    url: string;
+    username: string;
+    password: string;
+    allowSelfSigned?: boolean;
+  }): Promise<{ name: string; base64: string }>;
   minimizeApp(): Promise<void>;
   getPendingImport(): Promise<{ item: IncomingImportPayload | null }>;
   addListener(
@@ -87,6 +100,42 @@ export async function setStatusBarHidden(hidden: boolean): Promise<void> {
   } catch {
     // Ignore
   }
+}
+
+export async function setScreenBrightness(brightness: number | null): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    const val =
+      brightness === null
+        ? -1
+        : Math.max(0.01, Math.min(1, brightness));
+    await FastReadNative.setScreenBrightness({ brightness: val });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function listWebDavDirectory(options: {
+  url: string;
+  username: string;
+  password: string;
+  allowSelfSigned?: boolean;
+}): Promise<WebDavEntry[]> {
+  const res = await FastReadNative.webdavList(options);
+  return res.items ?? [];
+}
+
+export async function downloadWebDavFile(options: {
+  url: string;
+  username: string;
+  password: string;
+  allowSelfSigned?: boolean;
+}): Promise<{ name: string; buffer: ArrayBuffer }> {
+  const res = await FastReadNative.webdavDownload(options);
+  return {
+    name: res.name,
+    buffer: base64ToArrayBuffer(res.base64),
+  };
 }
 
 export async function minimizeApp(): Promise<void> {

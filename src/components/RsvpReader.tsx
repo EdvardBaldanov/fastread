@@ -12,6 +12,7 @@ import {
   RotateCcw,
   SkipBack,
   SlidersHorizontal,
+  Sun,
 } from 'lucide-react';
 import {
   findPreviousSentenceStart,
@@ -22,6 +23,7 @@ import {
 import {
   listenVolumeKeys,
   setKeepScreenOn,
+  setScreenBrightness,
   setVolumeKeysEnabled,
 } from '../core/nativeBridge';
 import {
@@ -83,13 +85,27 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [wpmFlash, setWpmFlash] = useState(false);
   const flashTimerRef = useRef<number | null>(null);
+  const [brightnessHud, setBrightnessHud] = useState<{
+    visible: boolean;
+    value: number | null;
+    side: 'left' | 'right';
+  }>({ visible: false, value: settings.brightness, side: 'left' });
+  const brightnessHideTimerRef = useRef<number | null>(null);
 
   // Refs for jitter-free high-speed rAF loop
   const indexRef = useRef(index);
   const settingsRef = useRef(settings);
   const nextWordAtRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    edgeSide: 'left' | 'right' | null;
+    startBrightness: number;
+    mode: 'idle' | 'brightness';
+    lastBrightness: number;
+  } | null>(null);
 
   useEffect(() => {
     indexRef.current = index;
@@ -106,6 +122,20 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
       setKeepScreenOn(false);
     };
   }, [isPlaying]);
+
+  // Apply custom reader brightness while in reader; restore system brightness on exit
+  useEffect(() => {
+    setScreenBrightness(settings.brightness);
+  }, [settings.brightness]);
+
+  useEffect(() => {
+    return () => {
+      setScreenBrightness(null);
+      if (brightnessHideTimerRef.current !== null) {
+        window.clearTimeout(brightnessHideTimerRef.current);
+      }
+    };
+  }, []);
 
   // Persist progress when paused or leaving reader
   useEffect(() => {
@@ -255,17 +285,96 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlay, jumpTo, adjustWpm]);
 
-  // Touch gestures on the central stage: tap = play/pause, horizontal swipe = seek
+  const scheduleHideBrightnessHud = useCallback(() => {
+    if (brightnessHideTimerRef.current !== null) {
+      window.clearTimeout(brightnessHideTimerRef.current);
+    }
+    brightnessHideTimerRef.current = window.setTimeout(() => {
+      setBrightnessHud((prev) => ({ ...prev, visible: false }));
+    }, 1500);
+  }, []);
+
+  const handleResetBrightnessAuto = useCallback(
+    (e: React.MouseEvent | React.TouchEvent) => {
+      e.stopPropagation();
+      setScreenBrightness(null);
+      onChangeSettings({ brightness: null });
+      setBrightnessHud((prev) => ({ ...prev, value: null, visible: true }));
+      scheduleHideBrightnessHud();
+    },
+    [onChangeSettings, scheduleHideBrightnessHud]
+  );
+
+  // Touch gestures on the central stage:
+  // - vertical swipe on left or right edge = brightness slider (like Librera)
+  // - horizontal swipe = seek words
+  // - tap = play/pause
   const handleTouchStart = (e: React.TouchEvent) => {
     const t = e.touches[0];
     if (!t) return;
-    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+    const width = window.innerWidth || 360;
+    const edgeZone = Math.max(56, width * 0.24);
+    const edgeSide: 'left' | 'right' | null =
+      t.clientX <= edgeZone
+        ? 'left'
+        : t.clientX >= width - edgeZone
+          ? 'right'
+          : null;
+    const startBrightness = settingsRef.current.brightness ?? 0.5;
+    touchStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      time: Date.now(),
+      edgeSide,
+      startBrightness,
+      mode: 'idle',
+      lastBrightness: startBrightness,
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    if (!start || !start.edgeSide) return;
+    const t = e.touches[0];
+    if (!t) return;
+
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (
+      start.mode === 'idle' &&
+      Math.abs(dy) > 12 &&
+      Math.abs(dy) > Math.abs(dx) * 1.15
+    ) {
+      start.mode = 'brightness';
+    }
+
+    if (start.mode === 'brightness') {
+      const next = Math.max(0.01, Math.min(1, start.startBrightness - dy / 260));
+      start.lastBrightness = next;
+      setScreenBrightness(next);
+      if (brightnessHideTimerRef.current !== null) {
+        window.clearTimeout(brightnessHideTimerRef.current);
+      }
+      setBrightnessHud({
+        visible: true,
+        value: next,
+        side: start.edgeSide,
+      });
+    }
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
     const start = touchStartRef.current;
     touchStartRef.current = null;
     if (!start) return;
+
+    if (start.mode === 'brightness') {
+      const saved = Number(start.lastBrightness.toFixed(2));
+      onChangeSettings({ brightness: saved });
+      scheduleHideBrightnessHud();
+      return;
+    }
 
     const t = e.changedTouches[0];
     if (!t) return;
@@ -401,18 +510,54 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
 
       {/* Center RSVP Stage */}
       <div
-        className="flex-1 flex flex-col items-center justify-center px-3 cursor-pointer select-none touch-pan-y"
+        className="relative flex-1 flex flex-col items-center justify-center px-3 cursor-pointer select-none touch-none"
         onClick={(e) => {
           // Avoid double trigger on touch devices (handled in onTouchEnd)
           if (e.detail === 0) return;
           togglePlay();
         }}
         onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
         onTouchEnd={(e) => {
           e.preventDefault();
           handleTouchEnd(e);
         }}
       >
+        {/* Librera-style vertical brightness slider HUD */}
+        {brightnessHud.visible && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className={`absolute top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/95 px-2.5 py-3 shadow-lg backdrop-blur-sm ${
+              brightnessHud.side === 'left' ? 'left-3' : 'right-3'
+            }`}
+          >
+            <Sun className="w-4 h-4 text-[var(--color-accent)] shrink-0" />
+            <div className="relative w-2 h-36 rounded-full bg-[var(--color-border)] overflow-hidden">
+              <div
+                className="absolute bottom-0 left-0 right-0 rounded-full bg-[var(--color-accent)] transition-all duration-75"
+                style={{
+                  height: `${Math.round((brightnessHud.value ?? 0.5) * 100)}%`,
+                }}
+              />
+            </div>
+            <span className="text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+              {brightnessHud.value === null
+                ? 'Авто'
+                : `${Math.round(brightnessHud.value * 100)}%`}
+            </span>
+            {brightnessHud.value !== null && (
+              <button
+                type="button"
+                onClick={handleResetBrightnessAuto}
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-[var(--color-base)] border border-[var(--color-border)] text-[var(--text-secondary)] active:scale-95"
+              >
+                Авто
+              </button>
+            )}
+          </div>
+        )}
         <div ref={stageBoxRef} className="w-full max-w-xl relative py-9">
           {/* Focus guides */}
           {settings.showGuides && (

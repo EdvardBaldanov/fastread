@@ -2,6 +2,8 @@ export type ReaderTheme = 'dark' | 'light' | 'sepia';
 export type ReaderFont = 'serif' | 'sans' | 'mono';
 export type BookSourceType = 'text' | 'txt' | 'fb2' | 'epub' | 'mobi' | 'docx';
 export type VolumeKeysMode = 'speed' | 'pause' | 'off';
+export type SortField = 'recent' | 'title' | 'author';
+export type SortDirection = 'asc' | 'desc';
 
 export interface ReaderSettings {
   wpm: number;
@@ -13,6 +15,25 @@ export interface ReaderSettings {
   punctuationPause: boolean;
   volumeKeysMode: VolumeKeysMode;
   hideStatusBar: boolean;
+  /** null = system/auto brightness, 0.01..1.0 = manual reader brightness */
+  brightness: number | null;
+}
+
+export interface WebDavServer {
+  id: string;
+  name: string;
+  url: string;
+  username: string;
+  password: string;
+  allowSelfSigned?: boolean;
+}
+
+export interface WebDavEntry {
+  name: string;
+  url: string;
+  isDir: boolean;
+  size: number;
+  lastModified: number;
 }
 
 export interface WordToken {
@@ -80,6 +101,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   punctuationPause: true,
   volumeKeysMode: 'speed',
   hideStatusBar: false,
+  brightness: null,
 };
 
 export const MIN_WPM = 100;

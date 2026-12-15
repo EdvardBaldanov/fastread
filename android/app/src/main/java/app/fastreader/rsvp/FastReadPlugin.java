@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.util.Xml;
 import android.view.WindowManager;
 
 import androidx.activity.result.ActivityResult;
@@ -27,22 +28,45 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.xmlpull.v1.XmlPullParser;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.StringReader;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+import okhttp3.Credentials;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 @CapacitorPlugin(name = "FastRead")
 public class FastReadPlugin extends Plugin {
@@ -159,6 +183,322 @@ public class FastReadPlugin extends Plugin {
             }
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void setScreenBrightness(PluginCall call) {
+        Float brightness = call.getFloat("brightness", -1f);
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.resolve();
+            return;
+        }
+        final float value = brightness == null ? -1f : brightness;
+        activity.runOnUiThread(() -> {
+            try {
+                WindowManager.LayoutParams lp = activity.getWindow().getAttributes();
+                lp.screenBrightness = value < 0f
+                    ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    : Math.max(0.01f, Math.min(1.0f, value));
+                activity.getWindow().setAttributes(lp);
+            } catch (Exception ignored) {
+            }
+            call.resolve();
+        });
+    }
+
+    private OkHttpClient buildWebDavClient(boolean allowSelfSigned) {
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true);
+
+        if (allowSelfSigned) {
+            try {
+                X509TrustManager trustAll = new X509TrustManager() {
+                    @Override
+                    public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+                    @Override
+                    public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+                    @Override
+                    public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                };
+                SSLContext sslContext = SSLContext.getInstance("TLS");
+                sslContext.init(null, new TrustManager[]{trustAll}, new SecureRandom());
+                builder.sslSocketFactory(sslContext.getSocketFactory(), trustAll);
+                builder.hostnameVerifier((hostname, session) -> true);
+            } catch (Exception ignored) {
+            }
+        }
+        return builder.build();
+    }
+
+    @PluginMethod
+    public void webdavList(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        String username = call.getString("username", "");
+        String password = call.getString("password", "");
+        boolean allowSelfSigned = Boolean.TRUE.equals(call.getBoolean("allowSelfSigned", false));
+
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            call.reject("URL WebDAV-сервера не указан");
+            return;
+        }
+        final String targetUrl = rawUrl.trim().endsWith("/") ? rawUrl.trim() : rawUrl.trim() + "/";
+
+        ioExecutor.execute(() -> {
+            try {
+                OkHttpClient client = buildWebDavClient(allowSelfSigned);
+                String propfindXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                    + "<d:propfind xmlns:d=\"DAV:\">"
+                    + "<d:prop>"
+                    + "<d:displayname/>"
+                    + "<d:resourcetype/>"
+                    + "<d:getcontentlength/>"
+                    + "<d:getlastmodified/>"
+                    + "</d:prop>"
+                    + "</d:propfind>";
+
+                Request.Builder reqBuilder = new Request.Builder()
+                    .url(targetUrl)
+                    .method("PROPFIND", RequestBody.create(propfindXml, MediaType.parse("application/xml; charset=utf-8")))
+                    .header("Depth", "1")
+                    .header("User-Agent", "FastRead/1.8");
+
+                if (username != null && !username.isEmpty()) {
+                    reqBuilder.header("Authorization", Credentials.basic(username, password != null ? password : "", StandardCharsets.UTF_8));
+                }
+
+                try (Response resp = client.newCall(reqBuilder.build()).execute()) {
+                    int code = resp.code();
+                    if (code == 401 || code == 403) {
+                        call.reject("Ошибка авторизации (" + code + "): проверьте логин и пароль");
+                        return;
+                    }
+                    if (code != 207 && (code < 200 || code >= 300)) {
+                        call.reject("Сервер вернул ошибку HTTP " + code);
+                        return;
+                    }
+                    ResponseBody body = resp.body();
+                    String xmlBody = body != null ? body.string() : "";
+                    JSArray items = parseWebDavMultistatus(targetUrl, xmlBody);
+                    JSObject result = new JSObject();
+                    result.put("items", items);
+                    call.resolve(result);
+                }
+            } catch (Exception e) {
+                call.reject("Ошибка WebDAV: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void webdavDownload(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        String username = call.getString("username", "");
+        String password = call.getString("password", "");
+        boolean allowSelfSigned = Boolean.TRUE.equals(call.getBoolean("allowSelfSigned", false));
+
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            call.reject("URL файла не указан");
+            return;
+        }
+        final String targetUrl = rawUrl.trim();
+
+        ioExecutor.execute(() -> {
+            try {
+                OkHttpClient client = buildWebDavClient(allowSelfSigned);
+                Request.Builder reqBuilder = new Request.Builder()
+                    .url(targetUrl)
+                    .get()
+                    .header("User-Agent", "FastRead/1.8");
+
+                if (username != null && !username.isEmpty()) {
+                    reqBuilder.header("Authorization", Credentials.basic(username, password != null ? password : "", StandardCharsets.UTF_8));
+                }
+
+                try (Response resp = client.newCall(reqBuilder.build()).execute()) {
+                    int code = resp.code();
+                    if (code == 401 || code == 403) {
+                        call.reject("Ошибка авторизации (" + code + ")");
+                        return;
+                    }
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        call.reject("Не удалось скачать файл (HTTP " + code + ")");
+                        return;
+                    }
+
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    try (InputStream in = resp.body().byteStream()) {
+                        byte[] chunk = new byte[16384];
+                        int total = 0;
+                        int read;
+                        while ((read = in.read(chunk)) != -1) {
+                            total += read;
+                            if (total > MAX_FILE_BYTES) {
+                                call.reject("Файл слишком большой (> 50 МБ)");
+                                return;
+                            }
+                            buffer.write(chunk, 0, read);
+                        }
+                    }
+
+                    String name = extractFileNameFromUrl(targetUrl);
+                    JSObject res = new JSObject();
+                    res.put("name", name);
+                    res.put("base64", Base64.encodeToString(buffer.toByteArray(), Base64.NO_WRAP));
+                    call.resolve(res);
+                }
+            } catch (Exception e) {
+                call.reject("Ошибка скачивания: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    private JSArray parseWebDavMultistatus(String baseUrl, String xml) throws Exception {
+        JSArray arr = new JSArray();
+        if (xml == null || xml.trim().isEmpty()) return arr;
+
+        URI baseUri = URI.create(baseUrl);
+        String basePathNorm = normalizeDavPath(baseUri.getPath());
+
+        XmlPullParser parser = Xml.newPullParser();
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);
+        parser.setInput(new StringReader(xml));
+
+        boolean inResponse = false;
+        boolean inResourceType = false;
+        String currentTag = null;
+
+        String href = null;
+        String displayName = null;
+        boolean isDir = false;
+        long size = 0L;
+        long lastModified = 0L;
+
+        int eventType = parser.getEventType();
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            if (eventType == XmlPullParser.START_TAG) {
+                String tag = parser.getName();
+                if (tag != null) tag = tag.toLowerCase(Locale.ROOT);
+                if ("response".equals(tag)) {
+                    inResponse = true;
+                    href = null;
+                    displayName = null;
+                    isDir = false;
+                    size = 0L;
+                    lastModified = 0L;
+                } else if (inResponse) {
+                    currentTag = tag;
+                    if ("resourcetype".equals(tag)) {
+                        inResourceType = true;
+                    } else if (inResourceType && "collection".equals(tag)) {
+                        isDir = true;
+                    }
+                }
+            } else if (eventType == XmlPullParser.TEXT && inResponse && currentTag != null) {
+                String text = parser.getText();
+                if (text != null) {
+                    String trimmed = text.trim();
+                    if (!trimmed.isEmpty()) {
+                        if ("href".equals(currentTag)) {
+                            href = (href == null ? "" : href) + trimmed;
+                        } else if ("displayname".equals(currentTag)) {
+                            displayName = (displayName == null ? "" : displayName) + trimmed;
+                        } else if ("getcontentlength".equals(currentTag)) {
+                            try { size = Long.parseLong(trimmed); } catch (Exception ignored) {}
+                        } else if ("getlastmodified".equals(currentTag)) {
+                            lastModified = parseHttpDate(trimmed);
+                        }
+                    }
+                }
+            } else if (eventType == XmlPullParser.END_TAG) {
+                String tag = parser.getName();
+                if (tag != null) tag = tag.toLowerCase(Locale.ROOT);
+                if ("resourcetype".equals(tag)) {
+                    inResourceType = false;
+                }
+                if (tag != null && tag.equals(currentTag)) {
+                    currentTag = null;
+                }
+                if ("response".equals(tag) && inResponse) {
+                    inResponse = false;
+                    if (href != null && !href.isEmpty()) {
+                        try {
+                            URI resolved = baseUri.resolve(href);
+                            String itemPathNorm = normalizeDavPath(resolved.getPath());
+                            // Skip current directory itself
+                            if (!itemPathNorm.equals(basePathNorm)) {
+                                if (href.endsWith("/")) isDir = true;
+                                String name = (displayName != null && !displayName.isEmpty())
+                                    ? displayName
+                                    : extractFileNameFromUrl(resolved.toString());
+                                if (name.endsWith("/")) name = name.substring(0, name.length() - 1);
+
+                                if (!name.isEmpty() && !name.startsWith(".")) {
+                                    if (isDir || isSupportedBookFilename(name)) {
+                                        JSObject obj = new JSObject();
+                                        obj.put("name", name);
+                                        obj.put("url", resolved.toString());
+                                        obj.put("isDir", isDir);
+                                        obj.put("size", size);
+                                        obj.put("lastModified", lastModified);
+                                        arr.put(obj);
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+            eventType = parser.next();
+        }
+        return arr;
+    }
+
+    private String normalizeDavPath(String path) {
+        if (path == null || path.isEmpty()) return "/";
+        String decoded = path;
+        try {
+            decoded = URLDecoder.decode(path, "UTF-8");
+        } catch (Exception ignored) {
+        }
+        while (decoded.length() > 1 && decoded.endsWith("/")) {
+            decoded = decoded.substring(0, decoded.length() - 1);
+        }
+        return decoded;
+    }
+
+    private String extractFileNameFromUrl(String url) {
+        try {
+            URI u = URI.create(url);
+            String path = normalizeDavPath(u.getPath());
+            int slash = path.lastIndexOf('/');
+            String seg = slash >= 0 ? path.substring(slash + 1) : path;
+            return seg.isEmpty() ? "book" : seg;
+        } catch (Exception e) {
+            return "book";
+        }
+    }
+
+    private long parseHttpDate(String dateStr) {
+        String[] patterns = new String[]{
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"
+        };
+        for (String p : patterns) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(p, Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("GMT"));
+                Date d = sdf.parse(dateStr);
+                if (d != null) return d.getTime();
+            } catch (Exception ignored) {
+            }
+        }
+        return 0L;
     }
 
     private void handleIncomingIntent(Intent intent, boolean emitEvent) {
