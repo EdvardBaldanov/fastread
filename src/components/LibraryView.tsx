@@ -21,6 +21,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Play,
   Plus,
   RefreshCw,
   Settings2,
@@ -553,6 +554,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return list;
   }, [davEntries, query, sortPrefs]);
 
+  const lastReadBook = useMemo(() => {
+    if (books.length === 0) return null;
+    return books.reduce((latest, cur) =>
+      cur.updatedAt > latest.updatedAt ? cur : latest
+    );
+  }, [books]);
+
   const handleConfirmDelete = async () => {
     if (!bookToDelete) return;
     setDeleting(true);
@@ -579,7 +587,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             >
               FastRead{' '}
               <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                v1.9
+                v1.10
               </span>
             </h1>
             <p className="text-[11px] text-[var(--text-muted)] leading-tight">
@@ -589,8 +597,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       </header>
 
-      {/* Content */}
-      <main className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+      {/* Content + Floating "Last Book" FAB */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <main
+          className={`flex-1 overflow-y-auto px-4 py-3 space-y-3 ${
+            lastReadBook ? 'pb-20' : ''
+          }`}
+        >
         {activeTab === 'library' ? (
           <>
             {books.length === 0 ? (
@@ -984,7 +997,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             )}
           </div>
         )}
-      </main>
+        </main>
+
+        {lastReadBook && (
+          <button
+            type="button"
+            onClick={() => onOpenBook(lastReadBook)}
+            aria-label={`Продолжить: ${lastReadBook.title}`}
+            className="absolute right-4 bottom-4 z-10 flex items-center gap-2 max-w-[220px] pl-3.5 pr-4 py-2.5 rounded-full bg-[var(--color-accent)] text-white shadow-lg shadow-black/30 active:scale-95 transition-transform"
+          >
+            <Play className="w-4 h-4 fill-current shrink-0" />
+            <span className="text-xs font-semibold truncate">
+              {lastReadBook.title}
+            </span>
+          </button>
+        )}
+      </div>
 
       {/* Mirrored Bottom Dock: Search+Sort -> Tabs -> Settings+Add */}
       <footer className="safe-bottom px-4 pt-2.5 border-t border-[var(--color-border)] bg-[var(--color-surface)] space-y-2.5 shrink-0">
@@ -1057,13 +1085,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           />
         )}
 
-        <div className="flex items-center gap-2 pt-0.5">
+        <div className="grid grid-cols-2 gap-2 pt-0.5">
           <Button
             variant="secondary"
             size="sm"
             icon={<SlidersHorizontal className="w-4 h-4" />}
             onClick={onOpenSettings}
-            className="flex-1 justify-center"
+            className="w-full justify-center"
           >
             Настройки
           </Button>
@@ -1072,7 +1100,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             size="sm"
             icon={<Plus className="w-4 h-4" />}
             onClick={onOpenAdd}
-            className="flex-[1.3] justify-center"
+            className="w-full justify-center"
           >
             Добавить
           </Button>

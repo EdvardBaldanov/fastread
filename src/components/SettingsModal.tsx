@@ -177,12 +177,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             description="Тонкие риски сверху и снизу центральной буквы"
           />
           <Toggle
-            checked={settings.showContextLines}
-            onChange={(checked) => onChange({ showContextLines: checked })}
-            label="Контекст вокруг слова"
-            description="По 3 приглушённые строки текста выше и ниже текущего слова"
-          />
-          <Toggle
             checked={settings.punctuationPause}
             onChange={(checked) => onChange({ punctuationPause: checked })}
             label="Паузы на знаках препинания"

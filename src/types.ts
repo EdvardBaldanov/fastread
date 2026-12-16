@@ -12,7 +12,6 @@ export interface ReaderSettings {
   fontSize: number;
   orpColor: string;
   showGuides: boolean;
-  showContextLines: boolean;
   punctuationPause: boolean;
   volumeKeysMode: VolumeKeysMode;
   hideStatusBar: boolean;
@@ -99,7 +98,6 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 44,
   orpColor: '#ef4444',
   showGuides: true,
-  showContextLines: true,
   punctuationPause: true,
   volumeKeysMode: 'speed',
   hideStatusBar: false,

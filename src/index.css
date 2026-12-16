@@ -128,37 +128,6 @@ html.theme-sepia div[aria-live="polite"] > div button {
   padding-bottom: max(env(safe-area-inset-bottom), 14px);
 }
 
-/* Soft edge fade for 3-line book context above and below central RSVP word */
-.context-fade-top {
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    rgba(0, 0, 0, 0.08) 0%,
-    rgba(0, 0, 0, 0.5) 60%,
-    rgba(0, 0, 0, 0.85) 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    rgba(0, 0, 0, 0.08) 0%,
-    rgba(0, 0, 0, 0.5) 60%,
-    rgba(0, 0, 0, 0.85) 100%
-  );
-}
-
-.context-fade-bottom {
-  -webkit-mask-image: linear-gradient(
-    to top,
-    rgba(0, 0, 0, 0.08) 0%,
-    rgba(0, 0, 0, 0.5) 60%,
-    rgba(0, 0, 0, 0.85) 100%
-  );
-  mask-image: linear-gradient(
-    to top,
-    rgba(0, 0, 0, 0.08) 0%,
-    rgba(0, 0, 0, 0.5) 60%,
-    rgba(0, 0, 0, 0.85) 100%
-  );
-}
-
 /* Mobile-friendly range slider */
 input[type="range"].rsvp-slider {
   -webkit-appearance: none;

@@ -441,23 +441,6 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
     return active;
   }, [book.chapters, index]);
 
-  const contextBefore = useMemo(() => {
-    if (!settings.showContextLines || index <= 0) return '';
-    const start = Math.max(0, index - 24);
-    return tokens
-      .slice(start, index)
-      .map((t) => t.raw)
-      .join(' ');
-  }, [settings.showContextLines, tokens, index]);
-
-  const contextAfter = useMemo(() => {
-    if (!settings.showContextLines || index >= tokens.length - 1) return '';
-    return tokens
-      .slice(index + 1, index + 25)
-      .map((t) => t.raw)
-      .join(' ');
-  }, [settings.showContextLines, tokens, index]);
-
   // Keep font size strictly constant for all normal words; only shrink when
   // a very long word's left or right half would physically overflow the screen edge.
   const dynamicFontSize = useMemo(() => {
@@ -569,19 +552,7 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
             )}
           </div>
         )}
-        {/* 3 subtle lines BEFORE current word */}
-        {settings.showContextLines && (
-          <div
-            aria-hidden="true"
-            className={`context-fade-top w-full max-w-xl px-2 mb-5 h-[4.5em] flex flex-col justify-end overflow-hidden text-center text-[13px] leading-relaxed text-[var(--text-muted)] transition-opacity duration-200 ${
-              FONT_CLASS[settings.font]
-            } ${isPlaying ? 'opacity-45' : 'opacity-65'}`}
-          >
-            <p className="m-0">{contextBefore}</p>
-          </div>
-        )}
-
-        <div ref={stageBoxRef} className="w-full max-w-xl relative py-8">
+        <div ref={stageBoxRef} className="w-full max-w-xl relative py-9">
           {/* Focus guides */}
           {settings.showGuides && (
             <>
@@ -630,18 +601,6 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
             <div className="text-center text-[var(--text-muted)]">Нет слов</div>
           )}
         </div>
-
-        {/* 3 subtle lines AFTER current word */}
-        {settings.showContextLines && (
-          <div
-            aria-hidden="true"
-            className={`context-fade-bottom w-full max-w-xl px-2 mt-5 h-[4.5em] overflow-hidden text-center text-[13px] leading-relaxed text-[var(--text-muted)] transition-opacity duration-200 ${
-              FONT_CLASS[settings.font]
-            } ${isPlaying ? 'opacity-45' : 'opacity-65'}`}
-          >
-            <p className="m-0 line-clamp-3">{contextAfter}</p>
-          </div>
-        )}
       </div>
 
       {/* Status strip above toolbar: Speed readout + compact gesture icon hints */}
