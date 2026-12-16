@@ -91,13 +91,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
           <PillTabs
             variant="segmented"
-            size="md"
+            size="sm"
             activeId={settings.theme}
             onChange={(id) => onChange({ theme: id as ReaderTheme })}
             items={[
               { id: 'dark', label: 'Тёмная' },
               { id: 'light', label: 'Светлая' },
               { id: 'sepia', label: 'Сепия' },
+              { id: 'dark-sepia', label: 'Эспрессо' },
             ]}
           />
         </div>
@@ -174,6 +175,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onChange={(checked) => onChange({ showGuides: checked })}
             label="Направляющие фокуса"
             description="Тонкие риски сверху и снизу центральной буквы"
+          />
+          <Toggle
+            checked={settings.showContextLines}
+            onChange={(checked) => onChange({ showContextLines: checked })}
+            label="Контекст вокруг слова"
+            description="По 3 приглушённые строки текста выше и ниже текущего слова"
           />
           <Toggle
             checked={settings.punctuationPause}

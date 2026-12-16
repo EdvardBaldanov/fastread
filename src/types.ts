@@ -1,4 +1,4 @@
-export type ReaderTheme = 'dark' | 'light' | 'sepia';
+export type ReaderTheme = 'dark' | 'light' | 'sepia' | 'dark-sepia';
 export type ReaderFont = 'serif' | 'sans' | 'mono';
 export type BookSourceType = 'text' | 'txt' | 'fb2' | 'epub' | 'mobi' | 'docx';
 export type VolumeKeysMode = 'speed' | 'pause' | 'off';
@@ -12,6 +12,7 @@ export interface ReaderSettings {
   fontSize: number;
   orpColor: string;
   showGuides: boolean;
+  showContextLines: boolean;
   punctuationPause: boolean;
   volumeKeysMode: VolumeKeysMode;
   hideStatusBar: boolean;
@@ -98,6 +99,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 44,
   orpColor: '#ef4444',
   showGuides: true,
+  showContextLines: true,
   punctuationPause: true,
   volumeKeysMode: 'speed',
   hideStatusBar: false,

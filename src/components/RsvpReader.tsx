@@ -2,20 +2,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IconButton, Modal } from '@config-studio/ui';
 import {
   ArrowLeft,
+  ArrowUpDown,
   FastForward,
+  Hand,
   List,
   Minus,
-  Pause,
-  Play,
+  MoveHorizontal,
   Plus,
   Rewind,
-  RotateCcw,
-  SkipBack,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
 import {
-  findPreviousSentenceStart,
   formatRemainingTime,
   getWordDelayMs,
   tokenizeText,
@@ -429,6 +427,37 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
   const progressPct =
     tokens.length > 1 ? Math.round((index / (tokens.length - 1)) * 100) : 100;
 
+  const currentChapterTitle = useMemo(() => {
+    const chs = book.chapters;
+    if (!chs || chs.length === 0) return null;
+    let active: string | null = null;
+    for (let i = 0; i < chs.length; i++) {
+      if (chs[i].wordIndex <= index) {
+        active = chs[i].title;
+      } else {
+        break;
+      }
+    }
+    return active;
+  }, [book.chapters, index]);
+
+  const contextBefore = useMemo(() => {
+    if (!settings.showContextLines || index <= 0) return '';
+    const start = Math.max(0, index - 24);
+    return tokens
+      .slice(start, index)
+      .map((t) => t.raw)
+      .join(' ');
+  }, [settings.showContextLines, tokens, index]);
+
+  const contextAfter = useMemo(() => {
+    if (!settings.showContextLines || index >= tokens.length - 1) return '';
+    return tokens
+      .slice(index + 1, index + 25)
+      .map((t) => t.raw)
+      .join(' ');
+  }, [settings.showContextLines, tokens, index]);
+
   // Keep font size strictly constant for all normal words; only shrink when
   // a very long word's left or right half would physically overflow the screen edge.
   const dynamicFontSize = useMemo(() => {
@@ -459,9 +488,9 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
         color: 'var(--text-primary)',
       }}
     >
-      {/* Top Bar */}
+      {/* Top Bar: Back + Book Title + Current Chapter */}
       <header
-        className={`safe-top px-3 pb-2 flex items-center justify-between gap-2 transition-opacity duration-300 ${
+        className={`safe-top px-3 pb-2 flex items-center gap-2 transition-opacity duration-300 ${
           isPlaying ? 'opacity-25 hover:opacity-100' : 'opacity-100'
         }`}
       >
@@ -477,34 +506,16 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
           }}
         />
 
-        <div className="min-w-0 flex-1 text-center">
+        <div className="min-w-0 flex-1 text-center pr-10">
           <div className="text-sm font-medium truncate">{book.title}</div>
+          {currentChapterTitle && (
+            <div className="text-[11px] font-medium truncate text-[var(--color-accent)] mt-0.5">
+              {currentChapterTitle}
+            </div>
+          )}
           <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
             {progressPct}% · осталось {formatRemainingTime(wordsLeft, settings.wpm)}
           </div>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <IconButton
-            icon={<List className="w-5 h-5" />}
-            variant="ghost"
-            size="md"
-            aria-label="Оглавление"
-            onClick={() => {
-              setIsPlaying(false);
-              onSetChaptersOpen(true);
-            }}
-          />
-          <IconButton
-            icon={<SlidersHorizontal className="w-5 h-5" />}
-            variant="ghost"
-            size="md"
-            aria-label="Настройки чтения"
-            onClick={() => {
-              setIsPlaying(false);
-              onOpenSettings();
-            }}
-          />
         </div>
       </header>
 
@@ -558,7 +569,19 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
             )}
           </div>
         )}
-        <div ref={stageBoxRef} className="w-full max-w-xl relative py-9">
+        {/* 3 subtle lines BEFORE current word */}
+        {settings.showContextLines && (
+          <div
+            aria-hidden="true"
+            className={`context-fade-top w-full max-w-xl px-2 mb-5 h-[4.5em] flex flex-col justify-end overflow-hidden text-center text-[13px] leading-relaxed text-[var(--text-muted)] transition-opacity duration-200 ${
+              FONT_CLASS[settings.font]
+            } ${isPlaying ? 'opacity-45' : 'opacity-65'}`}
+          >
+            <p className="m-0">{contextBefore}</p>
+          </div>
+        )}
+
+        <div ref={stageBoxRef} className="w-full max-w-xl relative py-8">
           {/* Focus guides */}
           {settings.showGuides && (
             <>
@@ -608,27 +631,59 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
           )}
         </div>
 
-        {/* Speed readout below word (highlights briefly when adjusted via volume keys) */}
+        {/* 3 subtle lines AFTER current word */}
+        {settings.showContextLines && (
+          <div
+            aria-hidden="true"
+            className={`context-fade-bottom w-full max-w-xl px-2 mt-5 h-[4.5em] overflow-hidden text-center text-[13px] leading-relaxed text-[var(--text-muted)] transition-opacity duration-200 ${
+              FONT_CLASS[settings.font]
+            } ${isPlaying ? 'opacity-45' : 'opacity-65'}`}
+          >
+            <p className="m-0 line-clamp-3">{contextAfter}</p>
+          </div>
+        )}
+      </div>
+
+      {/* Status strip above toolbar: Speed readout + compact gesture icon hints */}
+      <div
+        className={`px-4 py-1.5 flex items-center justify-between gap-2 transition-opacity duration-300 ${
+          isPlaying && !wpmFlash ? 'opacity-30' : 'opacity-90'
+        }`}
+      >
         <div
-          className={`mt-6 text-sm italic tracking-wide tabular-nums transition-all duration-150 ${
+          className={`text-xs font-medium tabular-nums transition-all duration-150 ${
             wpmFlash
-              ? 'text-[var(--color-accent)] scale-110 font-semibold'
-              : 'text-[var(--text-muted)]'
+              ? 'text-[var(--color-accent)] scale-105 font-semibold'
+              : 'text-[var(--text-secondary)]'
           }`}
         >
           {settings.wpm} слов/мин
         </div>
 
-        {!isPlaying && (
-          <div className="mt-2 text-xs text-[var(--text-muted)] opacity-75">
-            Тап — старт/пауза · Свайп — перемотка
-          </div>
-        )}
+        <div
+          className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]"
+          aria-label="Подсказки жестов"
+        >
+          <span className="inline-flex items-center gap-1" title="Тап — старт/пауза">
+            <Hand className="w-3.5 h-3.5" />
+            <span>{isPlaying ? 'пауза' : 'старт'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1" title="Свайп влево/вправо — перемотка">
+            <MoveHorizontal className="w-3.5 h-3.5" />
+          </span>
+          <span
+            className="inline-flex items-center gap-0.5"
+            title="Свайп вверх/вниз по краям — яркость"
+          >
+            <Sun className="w-3.5 h-3.5" />
+            <ArrowUpDown className="w-3 h-3 opacity-80" />
+          </span>
+        </div>
       </div>
 
       {/* Bottom Controls */}
       <footer
-        className={`safe-bottom px-4 pt-3 space-y-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]/90 backdrop-blur transition-opacity duration-300 ${
+        className={`safe-bottom px-4 pt-3 space-y-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur transition-opacity duration-300 ${
           isPlaying ? 'opacity-30 hover:opacity-100' : 'opacity-100'
         }`}
       >
@@ -652,58 +707,52 @@ export const RsvpReader: React.FC<RsvpReaderProps> = ({
           </div>
         </div>
 
-        {/* Playback controls (large touch targets >= 44px) */}
-        <div className="flex items-center justify-center gap-3">
+        {/* Action row: TOC | -10 | +10 | Settings */}
+        <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => jumpTo(findPreviousSentenceStart(tokens, indexRef.current))}
-            aria-label="Начало предложения"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
+            onClick={() => {
+              setIsPlaying(false);
+              onSetChaptersOpen(true);
+            }}
+            aria-label="Оглавление"
+            className="w-11 h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-base)] flex items-center justify-center text-[var(--text-secondary)] active:scale-95 transition shrink-0"
           >
-            <SkipBack className="w-5 h-5" />
+            <List className="w-5 h-5" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => jumpTo(indexRef.current - 10)}
-            aria-label="Назад на 10 слов"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
-          >
-            <Rewind className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => jumpTo(indexRef.current - 10)}
+              aria-label="Назад на 10 слов"
+              className="px-4 h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-base)] flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] active:scale-95 transition"
+            >
+              <Rewind className="w-4 h-4" />
+              <span>−10</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={isPlaying ? 'Пауза' : 'Старт'}
-            className="w-14 h-14 rounded-full flex items-center justify-center bg-[var(--color-accent)] text-[#0b1215] shadow-md active:scale-95 transition"
-          >
-            {isPlaying ? (
-              <Pause className="w-6 h-6 fill-current" />
-            ) : (
-              <Play className="w-6 h-6 fill-current translate-x-0.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => jumpTo(indexRef.current + 10)}
-            aria-label="Вперёд на 10 слов"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
-          >
-            <FastForward className="w-5 h-5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => jumpTo(indexRef.current + 10)}
+              aria-label="Вперёд на 10 слов"
+              className="px-4 h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-base)] flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] active:scale-95 transition"
+            >
+              <span>+10</span>
+              <FastForward className="w-4 h-4" />
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={() => {
               setIsPlaying(false);
-              jumpTo(0);
+              onOpenSettings();
             }}
-            aria-label="Сначала"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--color-surface-hover)] active:scale-95 transition"
+            aria-label="Настройки чтения"
+            className="w-11 h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-base)] flex items-center justify-center text-[var(--text-secondary)] active:scale-95 transition shrink-0"
           >
-            <RotateCcw className="w-5 h-5" />
+            <SlidersHorizontal className="w-5 h-5" />
           </button>
         </div>
 

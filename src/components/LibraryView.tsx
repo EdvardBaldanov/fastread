@@ -566,120 +566,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-[var(--color-base)] text-[var(--text-primary)]">
-      {/* Header */}
-      <header className="safe-top px-4 pb-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] space-y-3 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[var(--color-accent)]/15 text-[var(--color-accent)] flex items-center justify-center shrink-0">
-              <Zap className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h1
-                className="text-base font-semibold leading-tight truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                FastRead{' '}
-                <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                  v1.8
-                </span>
-              </h1>
-              <p className="text-xs text-[var(--text-muted)] leading-tight">
-                RSVP-скорочтение
-              </p>
-            </div>
+      {/* Minimal Top Header: Title & Version only */}
+      <header className="safe-top px-4 pb-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-[var(--color-accent)]/15 text-[var(--color-accent)] flex items-center justify-center shrink-0">
+            <Zap className="w-4 h-4" />
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <IconButton
-              icon={<SlidersHorizontal className="w-5 h-5" />}
-              variant="ghost"
-              size="md"
-              aria-label="Настройки"
-              onClick={onOpenSettings}
-            />
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Plus className="w-4 h-4" />}
-              onClick={onOpenAdd}
+          <div className="min-w-0">
+            <h1
+              className="text-base font-semibold leading-tight truncate"
+              style={{ color: 'var(--text-primary)' }}
             >
-              Добавить
-            </Button>
+              FastRead{' '}
+              <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                v1.9
+              </span>
+            </h1>
+            <p className="text-[11px] text-[var(--text-muted)] leading-tight">
+              RSVP-скорочтение
+            </p>
           </div>
         </div>
-
-        {showFolderTab && (
-          <PillTabs
-            variant="segmented"
-            size="sm"
-            activeId={activeTab}
-            onChange={(id) => {
-              onChangeTab(id as LibraryTab);
-              setQuery('');
-            }}
-            items={[
-              {
-                id: 'library',
-                label: 'Книги',
-                icon: <BookOpen className="w-3.5 h-3.5" />,
-                badge: books.length > 0 ? books.length : undefined,
-              },
-              {
-                id: 'folder',
-                label: 'Папка',
-                icon: <FolderOpen className="w-3.5 h-3.5" />,
-                badge: folderFiles.length > 0 ? folderFiles.length : undefined,
-              },
-              {
-                id: 'webdav',
-                label: 'WebDAV',
-                icon: <Cloud className="w-3.5 h-3.5" />,
-                badge: davServers.length > 0 ? davServers.length : undefined,
-              },
-            ]}
-          />
-        )}
-
-        {((activeTab === 'library' && books.length > 0) ||
-          (activeTab === 'folder' && Boolean(folderUri) && folderFiles.length > 0) ||
-          (activeTab === 'webdav' && Boolean(activeDavServer) && davEntries.length > 0)) && (
-          <div className="flex items-center gap-1.5">
-            <div className="flex-1 min-w-0">
-              <SearchInput
-                value={query}
-                onChange={setQuery}
-                onClear={() => setQuery('')}
-                placeholder="Поиск..."
-              />
-            </div>
-            <div className="flex items-center shrink-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-base)] overflow-hidden">
-              <button
-                type="button"
-                onClick={cycleSortField}
-                title="Переключить сортировку"
-                className="px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] active:bg-[var(--color-surface-hover)] whitespace-nowrap"
-              >
-                {SORT_LABELS[sortPrefs.field]}
-              </button>
-              <button
-                type="button"
-                onClick={toggleSortDirection}
-                aria-label="Направление сортировки"
-                className="px-2 py-2 border-l border-[var(--color-border)] text-[var(--text-secondary)] active:bg-[var(--color-surface-hover)]"
-              >
-                {sortPrefs.direction === 'asc' ? (
-                  <ArrowUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ArrowDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
-          </div>
-        )}
       </header>
 
       {/* Content */}
-      <main className="flex-1 overflow-y-auto px-4 py-4 space-y-3 safe-bottom">
+      <main className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
         {activeTab === 'library' ? (
           <>
             {books.length === 0 ? (
@@ -1074,6 +985,99 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         )}
       </main>
+
+      {/* Mirrored Bottom Dock: Search+Sort -> Tabs -> Settings+Add */}
+      <footer className="safe-bottom px-4 pt-2.5 border-t border-[var(--color-border)] bg-[var(--color-surface)] space-y-2.5 shrink-0">
+        {((activeTab === 'library' && books.length > 0) ||
+          (activeTab === 'folder' && Boolean(folderUri) && folderFiles.length > 0) ||
+          (activeTab === 'webdav' && Boolean(activeDavServer) && davEntries.length > 0)) && (
+          <div className="flex items-center gap-1.5">
+            <div className="flex-1 min-w-0">
+              <SearchInput
+                value={query}
+                onChange={setQuery}
+                onClear={() => setQuery('')}
+                placeholder="Поиск..."
+              />
+            </div>
+            <div className="flex items-center shrink-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-base)] overflow-hidden">
+              <button
+                type="button"
+                onClick={cycleSortField}
+                title="Переключить сортировку"
+                className="px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] active:bg-[var(--color-surface-hover)] whitespace-nowrap"
+              >
+                {SORT_LABELS[sortPrefs.field]}
+              </button>
+              <button
+                type="button"
+                onClick={toggleSortDirection}
+                aria-label="Направление сортировки"
+                className="px-2 py-2 border-l border-[var(--color-border)] text-[var(--text-secondary)] active:bg-[var(--color-surface-hover)]"
+              >
+                {sortPrefs.direction === 'asc' ? (
+                  <ArrowUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ArrowDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {showFolderTab && (
+          <PillTabs
+            variant="segmented"
+            size="sm"
+            activeId={activeTab}
+            onChange={(id) => {
+              onChangeTab(id as LibraryTab);
+              setQuery('');
+            }}
+            items={[
+              {
+                id: 'library',
+                label: 'Книги',
+                icon: <BookOpen className="w-3.5 h-3.5" />,
+                badge: books.length > 0 ? books.length : undefined,
+              },
+              {
+                id: 'folder',
+                label: 'Папка',
+                icon: <FolderOpen className="w-3.5 h-3.5" />,
+                badge: folderFiles.length > 0 ? folderFiles.length : undefined,
+              },
+              {
+                id: 'webdav',
+                label: 'WebDAV',
+                icon: <Cloud className="w-3.5 h-3.5" />,
+                badge: davServers.length > 0 ? davServers.length : undefined,
+              },
+            ]}
+          />
+        )}
+
+        <div className="flex items-center gap-2 pt-0.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<SlidersHorizontal className="w-4 h-4" />}
+            onClick={onOpenSettings}
+            className="flex-1 justify-center"
+          >
+            Настройки
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Plus className="w-4 h-4" />}
+            onClick={onOpenAdd}
+            className="flex-[1.3] justify-center"
+          >
+            Добавить
+          </Button>
+        </div>
+      </footer>
 
       <WebDavModal
         isOpen={davModalOpen}

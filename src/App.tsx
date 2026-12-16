@@ -40,6 +40,7 @@ const THEME_META_COLOR: Record<ReaderTheme, string> = {
   dark: '#161b22',
   light: '#ffffff',
   sepia: '#efe6d1',
+  'dark-sepia': '#201813',
 };
 
 export const App: React.FC = () => {
@@ -111,9 +112,17 @@ export const App: React.FC = () => {
   // Sync theme classes & Android status bar theme-color
   useEffect(() => {
     const html = document.documentElement;
-    html.classList.remove('dark', 'theme-dark', 'theme-light', 'theme-sepia');
+    html.classList.remove(
+      'dark',
+      'theme-dark',
+      'theme-light',
+      'theme-sepia',
+      'theme-dark-sepia'
+    );
     html.classList.add(`theme-${settings.theme}`);
-    if (settings.theme === 'dark') {
+    const isDarkTheme =
+      settings.theme === 'dark' || settings.theme === 'dark-sepia';
+    if (isDarkTheme) {
       html.classList.add('dark');
     }
 
@@ -121,7 +130,7 @@ export const App: React.FC = () => {
     if (meta) {
       meta.setAttribute('content', THEME_META_COLOR[settings.theme]);
     }
-    setStatusBarStyle(settings.theme !== 'dark');
+    setStatusBarStyle(!isDarkTheme);
     setStatusBarHidden(settings.hideStatusBar);
   }, [settings.theme, settings.hideStatusBar]);
 
